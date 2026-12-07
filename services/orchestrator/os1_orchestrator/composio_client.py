@@ -18,6 +18,21 @@ log = logging.getLogger("os1.composio")
 
 BASE_URL = "https://backend.composio.dev"
 
+UNIVERSAL_OAUTH_CATALOG: list[dict[str, str]] = [
+    {"slug": "gmail", "label": "Gmail", "category": "communication", "desc": "Read, triage, draft & send email"},
+    {"slug": "googlecalendar", "label": "Google Calendar", "category": "productivity", "desc": "Schedule, reschedule & check availability"},
+    {"slug": "googledrive", "label": "Google Drive", "category": "files", "desc": "Search, read & organize cloud files"},
+    {"slug": "slack", "label": "Slack", "category": "communication", "desc": "Read channels, summarize threads & post updates"},
+    {"slug": "github", "label": "GitHub", "category": "engineering", "desc": "Inspect repos, PRs, issues & workflows"},
+    {"slug": "notion", "label": "Notion", "category": "knowledge", "desc": "Sync Second Brain pages & company wikis"},
+    {"slug": "linear", "label": "Linear", "category": "engineering", "desc": "Track sprints, bugs & engineering issues"},
+    {"slug": "stripe", "label": "Stripe", "category": "finance", "desc": "Monitor revenue, customers & invoices (L3 gated)"},
+    {"slug": "hubspot", "label": "HubSpot CRM", "category": "sales", "desc": "Contacts, deals & pipeline automation"},
+    {"slug": "discord", "label": "Discord", "category": "community", "desc": "Community channels & alerts"},
+    {"slug": "shopify", "label": "Shopify", "category": "commerce", "desc": "Orders, catalog & store analytics"},
+    {"slug": "spotify", "label": "Spotify", "category": "media", "desc": "Playlists, mood DJ & playback"},
+]
+
 
 class ComposioClient:
     def __init__(self, *, api_key: str | None = None, user_id: str | None = None) -> None:

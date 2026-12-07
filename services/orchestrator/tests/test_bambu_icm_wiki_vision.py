@@ -77,3 +77,64 @@ def test_visionclaw_holo_gestures_and_landmark_classifier():
     lm[4] = {"x": 0.52, "y": 0.30}
     lm[8] = {"x": 0.53, "y": 0.31}
     assert classify_landmarks(lm) == "pinch"
+
+
+def test_openai_voice_engine_status_and_unconfigured_guard(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    client = TestClient(mod.app)
+    st = client.get("/os1/openai/status", headers=_headers())
+    assert st.status_code == 200
+    body = st.json()
+    assert body["configured"] is False
+    assert body["default_voice"] == "coral"
+    assert "coral" in body["available_voices"]
+
+    sess = client.post("/os1/openai/realtime-session", headers=_headers(), json={"name": "Bambu"})
+    assert sess.status_code == 503
+
+
+def test_synthia_10x_tool_executor_and_universal_oauth_catalog():
+    client = TestClient(mod.app)
+
+    cat = client.get("/os1/connectors/catalog", headers=_headers())
+    assert cat.status_code == 200
+    slugs = [a["slug"] for a in cat.json()["apps"]]
+    assert {"gmail", "slack", "github", "notion", "stripe"}.issubset(set(slugs))
+
+    # Write a wiki note via Synthia tool call, then search it
+    w = client.post(
+        "/os1/openai/tool-call",
+        headers=_headers(),
+        json={
+            "name": "save_wiki_note",
+            "arguments": {"slug": "synthia/ops", "title": "Synthia Ops", "body": "Connects [[visionclaw]] to Hostinger.", "tags": ["icm"]},
+        },
+    )
+    assert w.status_code == 200
+    assert w.json()["ok"] is True
+
+    s = client.post(
+        "/os1/openai/tool-call",
+        headers=_headers(),
+        json={"name": "search_second_brain", "arguments": {"query": "Hostinger"}},
+    )
+    assert s.status_code == 200
+    assert any(r["slug"] == "synthia/ops" for r in s.json()["results"])
+
+    # Mutating Composio action must gate behind ICM L3 approval
+    mut = client.post(
+        "/os1/openai/tool-call",
+        headers=_headers(),
+        json={"name": "execute_composio_action", "arguments": {"tool_slug": "GMAIL_SEND_EMAIL", "arguments": {"to": "a@b.com"}}},
+    )
+    assert mut.status_code == 200
+    assert mut.json()["approval_required"] is True
+
+    # Server fleet status & surface choreography work directly
+    fl = client.post("/os1/openai/tool-call", headers=_headers(), json={"name": "server_fleet_status", "arguments": {}})
+    assert fl.status_code == 200
+    assert fl.json()["ok"] is True
+
+    sf = client.post("/os1/openai/tool-call", headers=_headers(), json={"name": "show_surface", "arguments": {"surface": "connectors"}})
+    assert sf.status_code == 200
+    assert sf.json()["surface"] == "connectors"

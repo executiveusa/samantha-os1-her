@@ -24,19 +24,22 @@ import websockets
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from livekit import api
 from pydantic import BaseModel, Field
 
 from .bus import StateHub
 from .cards import CanvasPayload, validate_cards
-from .composio_client import ComposioClient
+from .composio_client import UNIVERSAL_OAUTH_CATALOG, ComposioClient
 from .director import MEMORY_THRESHOLD, JevDirector
 from .github_graph import GitHubGraphEngine
+from .openai_voice import OpenAIVoiceEngine
 from .ops_bridge import OpsBridge
 from .pills import match_pill
 from .pstack_engine import PstackSelfUpdater, route_poteto_mode
 from .store import CONNECTOR_POLICIES, DEFAULT_PROFILE, MEMORY_CATEGORIES, Os1Store
+from .tool_executor import is_mutating_composio_tool
 from .vault import InfisicalVault
 from .vision_bridge import VisionClawBridge
 from .wiki import WikiStore
@@ -61,6 +64,7 @@ store = Os1Store(STATE_DIR)
 wiki = WikiStore(STATE_DIR)
 github_graph = GitHubGraphEngine()
 vision_bridge = VisionClawBridge()
+openai_voice = OpenAIVoiceEngine()
 hub = StateHub(store)
 director = JevDirector()
 composio = ComposioClient()
@@ -233,6 +237,8 @@ def health() -> dict[str, Any]:
         "wiki_db": str(wiki.db_path),
         "github": github_graph.configured,
         "visionclaw": True,
+        "openai": openai_voice.configured,
+        "openai_voice": openai_voice.default_voice,
     }
 
 
@@ -321,13 +327,25 @@ def _fish_session(profile: dict[str, Any]) -> dict[str, Any]:
 
 
 @app.post("/os1/token", dependencies=authed)
-def token(req: TokenRequest) -> dict[str, Any]:
+async def token(req: TokenRequest) -> dict[str, Any]:
     if req.name and req.name.strip():
         store.patch_profile({"name": req.name.strip()})
     profile = read_profile()
-    if os.environ.get("OS1_VOICE_ENGINE", "drama3") == "live3":
-        # Fish Live 3 provides its own LiveKit URL and room token.
-        # Do not demand the separate drama3 LiveKit cluster for this engine.
+    engine_pref = os.environ.get("OS1_VOICE_ENGINE", "openai" if openai_voice.configured else "drama3").lower()
+    url, key, secret = (os.environ.get(k, "") for k in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"))
+
+    if engine_pref == "openai" or (openai_voice.configured and not (url and key and secret)):
+        try:
+            return await openai_voice.create_realtime_session(user_name=profile.get("name") or "Bambu")
+        except Exception as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    if not (url and key and secret):
+        raise HTTPException(
+            503,
+            "Voice backend not configured: set OPENAI_API_KEY (recommended for OpenAI Realtime WebRTC) or LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET",
+        )
+    if engine_pref == "live3" and profile.get("onboarded"):
         return _fish_session(profile)
     url, key, secret = (os.environ.get(k, "") for k in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"))
     if not (url and key and secret):
@@ -336,7 +354,7 @@ def token(req: TokenRequest) -> dict[str, Any]:
     jwt = (
         api.AccessToken(key, secret)
         .with_identity("user")
-        .with_name(read_profile()["name"] or "user")
+        .with_name(read_profile()["name"] or "Bambu")
         .with_grants(api.VideoGrants(room_join=True, room=room))
         .with_room_config(api.RoomConfiguration(agents=[api.RoomAgentDispatch(agent_name=AGENT_NAME)]))
         .to_jwt()
@@ -1503,6 +1521,181 @@ async def vision_gesture(req: VisionGestureRequest) -> dict[str, Any]:
     )
     await hub.broadcast()
     return ev
+
+
+# ------------------------------------------------------------------ OpenAI SDK Realtime Voice, Chat & TTS
+
+
+class OpenAIRealtimeRequest(BaseModel):
+    name: str | None = None
+    voice: str | None = None
+    model: str | None = None
+
+
+class OpenAIChatRequest(BaseModel):
+    messages: list[dict[str, str]]
+    name: str | None = None
+
+
+class OpenAISpeakRequest(BaseModel):
+    text: str
+    voice: str | None = None
+    instructions: str | None = None
+
+
+class OpenAIToolCallRequest(BaseModel):
+    name: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+async def _execute_synthia_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Unified 10x Systems Operator tool dispatcher shared by OpenAI Realtime & Chat."""
+    match name:
+        case "connect_app":
+            slug = str(args.get("app_slug") or "").strip().lower()
+            if not slug:
+                return {"ok": False, "error": "app_slug is required"}
+            return await _start_connector_flow(slug)
+        case "execute_composio_action":
+            tool_slug = str(args.get("tool_slug") or "").strip()
+            tool_args = args.get("arguments") if isinstance(args.get("arguments"), dict) else {}
+            if not tool_slug:
+                return {"ok": False, "error": "tool_slug is required"}
+            if is_mutating_composio_tool(tool_slug):
+                pa = await hub.create_pending_action(
+                    source="composio",
+                    title=f"Confirm {tool_slug}",
+                    summary_lines=[json.dumps(tool_args)[:180]],
+                    stakes="shared",
+                    options=[{"phrase": "Go ahead", "choice": "approve"}, {"phrase": "Cancel", "choice": "deny"}],
+                )
+                return {
+                    "ok": False,
+                    "approval_required": True,
+                    "pending_action": pa.to_dict(),
+                    "reply": f"I need your confirmation before running {tool_slug}.",
+                }
+            return await composio.execute_tool(tool_slug, tool_args)
+        case "triage_inbox":
+            return await _execute_inbox_action("open_inbox", {})
+        case "search_second_brain":
+            q = str(args.get("query") or "").strip()
+            return {"ok": True, "query": q, "results": wiki.search(q, limit=8)}
+        case "save_wiki_note":
+            saved = wiki.upsert_page(
+                slug=str(args.get("slug") or "notes/untitled"),
+                title=str(args.get("title") or "Untitled"),
+                body=str(args.get("body") or ""),
+                kind="note",
+                tags=list(args.get("tags") or []),
+            )
+            store.add_activity(source="wiki", title=f"Synthia wrote wiki note: {saved['title']}", detail=saved["slug"], status="done")
+            await hub.broadcast()
+            return {"ok": True, "page": saved}
+        case "scan_ecosystem_connections":
+            lim = int(args.get("limit") or 6)
+            return {"ok": True, "stats": wiki.get_graph()["stats"], "recommendations": wiki.recommend_connections(limit=lim)}
+        case "sync_github_repos":
+            return await github_graph.sync_repos_to_wiki(wiki, limit=100)
+        case "server_fleet_status":
+            return {"ok": True, "ops": ops_bridge.status(), "vault": vault.status()}
+        case "control_maus_bot":
+            bot_name = str(args.get("bot_name") or "").strip()
+            action = str(args.get("action") or "status").strip().lower()
+            if action in ("restart", "start", "stop"):
+                pa = await hub.create_pending_action(
+                    source="ops",
+                    title=f"{action.title()} Maus Bot `{bot_name}`?",
+                    summary_lines=[f"Bot: {bot_name}", f"Action: {action}"],
+                    stakes="shared",
+                    options=[{"phrase": f"Yes, {action} {bot_name}", "choice": "approve"}, {"phrase": "Cancel", "choice": "deny"}],
+                )
+                return {"ok": False, "approval_required": True, "pending_action": pa.to_dict()}
+            return await ops_bridge.control_bot(bot_name, action)
+        case "show_surface":
+            surface = str(args.get("surface") or "conversation")
+            await hub.set_surface(surface)
+            return {"ok": True, "surface": surface}
+        case "remember_fact":
+            cat = str(args.get("category") or "things_you_love")
+            if cat not in MEMORY_CATEGORIES:
+                cat = "things_you_love"
+            row = store.add_memory(category=cat, summary=str(args.get("summary") or ""), source="synthia")
+            await hub.broadcast()
+            return {"ok": True, "memory": row}
+        case "plan_self_update":
+            return {"ok": True, "plan": route_poteto_mode(str(args.get("goal") or ""))}
+        case _:
+            return {"ok": False, "error": f"Unknown tool: {name}"}
+
+
+@app.get("/os1/connectors/catalog", dependencies=authed)
+async def connectors_catalog() -> dict[str, Any]:
+    active = await _sync_composio_statuses()
+    items = [
+        {
+            **entry,
+            "connected": entry["slug"] in active,
+            "account_label": active.get(entry["slug"], {}).get("account_label", ""),
+        }
+        for entry in UNIVERSAL_OAUTH_CATALOG
+    ]
+    return {
+        "composio_configured": composio.configured,
+        "apps": items,
+        "servers": ops_bridge.status(),
+        "vault": vault.status(),
+    }
+
+
+@app.get("/os1/openai/status", dependencies=authed)
+def openai_status() -> dict[str, Any]:
+    return openai_voice.status()
+
+
+@app.post("/os1/openai/realtime-session", dependencies=authed)
+async def openai_realtime_session(req: OpenAIRealtimeRequest) -> dict[str, Any]:
+    try:
+        return await openai_voice.create_realtime_session(
+            user_name=req.name or read_profile().get("name") or "Bambu",
+            voice=req.voice,
+            model=req.model,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(503 if "not configured" in str(exc) else 502, str(exc)) from exc
+
+
+@app.post("/os1/openai/tool-call", dependencies=authed)
+async def openai_tool_call(req: OpenAIToolCallRequest) -> dict[str, Any]:
+    res = await _execute_synthia_tool(req.name, req.arguments)
+    store.add_activity(source="synthia", title=f"Tool: {req.name}", detail=str(res.get("ok", True)), status="done" if res.get("ok", True) else "waiting")
+    await hub.broadcast()
+    return res
+
+
+@app.post("/os1/openai/chat", dependencies=authed)
+async def openai_chat(req: OpenAIChatRequest) -> dict[str, Any]:
+    try:
+        return await openai_voice.chat_reply(
+            messages=req.messages,
+            user_name=req.name or read_profile().get("name") or "Bambu",
+            tool_runner=_execute_synthia_tool,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(503 if "not configured" in str(exc) else 502, str(exc)) from exc
+
+
+@app.post("/os1/openai/speak", dependencies=authed)
+async def openai_speak(req: OpenAISpeakRequest) -> Response:
+    try:
+        audio = await openai_voice.synthesize_speech(
+            text=req.text,
+            voice=req.voice,
+            instructions=req.instructions,
+        )
+        return Response(content=audio, media_type="audio/mpeg")
+    except RuntimeError as exc:
+        raise HTTPException(503 if "not configured" in str(exc) else 502, str(exc)) from exc
 
 
 # ------------------------------------------------------------------ 24/7 Web / PWA Static Mount (optional)

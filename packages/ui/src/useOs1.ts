@@ -73,9 +73,12 @@ function parseJson<T>(raw: string | undefined, fallback: T): T {
 }
 
 interface TokenResponse {
-  engine: "drama3" | "live3";
+  engine: "drama3" | "live3" | "openai_realtime";
   url: string;
   token: string;
+  client_secret?: string;
+  model?: string;
+  voice?: string;
   session_id?: string;
   brain_url?: string;
 }
@@ -83,25 +86,42 @@ interface TokenResponse {
 export function useOs1(config: Os1Config) {
   const [state, setState] = useState<Os1State>(INITIAL);
   const [bus, setBus] = useState<Os1BusState>(INITIAL_BUS);
+  const [runtimeToken, setRuntimeToken] = useState<string>(() => config.clientToken ?? "");
+  const effectiveToken = runtimeToken || config.clientToken || "";
   const room = useRef<Room | null>(null);
+  const oaiPc = useRef<RTCPeerConnection | null>(null);
+  const oaiDc = useRef<RTCDataChannel | null>(null);
+  const oaiMic = useRef<MediaStream | null>(null);
+  const oaiAnalyser = useRef<AnalyserNode | null>(null);
+  const oaiFreq = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const attachedAudio = useRef<Set<HTMLMediaElement>>(new Set());
   const levels = useRef({ agent: 0, user: 0 });
-  const engine = useRef<TokenResponse["engine"]>("drama3");
+  const engine = useRef<TokenResponse["engine"]>("openai_realtime");
   const events = useRef<{ close: () => void } | null>(null);
   const switching = useRef(false);
   const connectRef = useRef<(name?: string) => Promise<void>>(async () => {});
+
+  const saveClientToken = useCallback((token: string) => {
+    const cleaned = token.trim();
+    setRuntimeToken(cleaned);
+    try {
+      if (cleaned) window.localStorage.setItem("os1_client_token", cleaned);
+    } catch {
+      /* ignore */
+    }
+  }, []);
 
   const apiFetch = useCallback(
     async (path: string, init?: RequestInit) => {
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
-        ...(config.clientToken ? { Authorization: `Bearer ${config.clientToken}` } : {}),
+        ...(effectiveToken ? { Authorization: `Bearer ${effectiveToken}` } : {}),
         ...((init?.headers as Record<string, string>) ?? {}),
       };
       const resp = await fetch(`${config.orchestratorUrl.replace(/\/$/, "")}${path}`, { ...init, headers });
       return resp;
     },
-    [config.orchestratorUrl, config.clientToken],
+    [config.orchestratorUrl, effectiveToken],
   );
 
   // Subscribe to the orchestrator's realtime WS /os1/events state bus (works even with voice off).
@@ -131,7 +151,7 @@ export function useOs1(config: Os1Config) {
     const openWs = () => {
       if (!alive) return;
       const base = config.orchestratorUrl.replace(/\/$/, "").replace(/^http/, "ws");
-      const tokenQ = config.clientToken ? `?token=${encodeURIComponent(config.clientToken)}` : "";
+      const tokenQ = effectiveToken ? `?token=${encodeURIComponent(effectiveToken)}` : "";
       try {
         ws = new WebSocket(`${base}/os1/events${tokenQ}`);
         ws.onmessage = (ev) => {
@@ -147,23 +167,27 @@ export function useOs1(config: Os1Config) {
         };
         ws.onopen = () => setBus((b) => ({ ...b, connected: true }));
         ws.onclose = () => {
-          setBus((b) => ({ ...b, connected: false }));
-          if (alive) retryTimer = window.setTimeout(openWs, 2500);
+          if (alive) retryTimer = window.setTimeout(openWs, 6000);
         };
         ws.onerror = () => ws?.close();
       } catch {
-        if (alive) retryTimer = window.setTimeout(openWs, 3000);
+        if (alive) retryTimer = window.setTimeout(openWs, 6000);
       }
     };
 
     void loadHttp();
     openWs();
+    // HTTP fallback poll keeps state alive on serverless deployments (e.g. Vercel) where WS is unavailable.
+    const pollTimer = window.setInterval(() => {
+      if (alive && (!ws || ws.readyState !== WebSocket.OPEN)) void loadHttp();
+    }, 5000);
     return () => {
       alive = false;
       window.clearTimeout(retryTimer);
+      window.clearInterval(pollTimer);
       ws?.close();
     };
-  }, [apiFetch, config.orchestratorUrl, config.clientToken]);
+  }, [apiFetch, config.orchestratorUrl, effectiveToken]);
 
   /** live3: Fish's client protocol takes text as a `user.message` on the `client-event` topic. */
   const sendFish = useCallback(async (text: string) => {
@@ -205,6 +229,137 @@ export function useOs1(config: Os1Config) {
         engine.current = t.engine ?? "drama3";
         events.current?.close();
         events.current = null;
+
+        // Native OpenAI Realtime WebRTC path — works directly on Vercel & VPS with sub-300ms full-duplex voice.
+        if (engine.current === "openai_realtime") {
+          oaiPc.current?.close();
+          oaiMic.current?.getTracks().forEach((tr) => tr.stop());
+          const pc = new RTCPeerConnection();
+          oaiPc.current = pc;
+
+          pc.ontrack = (ev) => {
+            const stream = ev.streams[0];
+            if (!stream) return;
+            const el = document.createElement("audio");
+            el.autoplay = true;
+            el.srcObject = stream;
+            attachedAudio.current.add(el);
+            document.body.appendChild(el);
+            try {
+              const actx = new AudioContext();
+              const src = actx.createMediaStreamSource(stream);
+              const an = actx.createAnalyser();
+              an.fftSize = 128;
+              src.connect(an);
+              oaiAnalyser.current = an;
+              oaiFreq.current = new Uint8Array(an.frequencyBinCount);
+            } catch {
+              /* audio analyser optional */
+            }
+          };
+
+          const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+          oaiMic.current = mic;
+          mic.getTracks().forEach((tr) => pc.addTrack(tr, mic));
+
+          const dc = pc.createDataChannel("oai-events");
+          oaiDc.current = dc;
+          let currentTranscript = "";
+          dc.onmessage = (ev) => {
+            try {
+              const msg = JSON.parse(String(ev.data)) as {
+                type?: string;
+                delta?: string;
+                transcript?: string;
+                name?: string;
+                call_id?: string;
+                arguments?: string;
+              };
+              if (msg.type === "response.audio_transcript.delta" && msg.delta) {
+                currentTranscript += msg.delta;
+                setState((s) => ({ ...s, agentState: "speaking", agentLine: currentTranscript }));
+              } else if (msg.type === "response.audio_transcript.done") {
+                currentTranscript = "";
+                setState((s) => ({ ...s, agentState: "listening" }));
+              } else if (msg.type === "input_audio_buffer.speech_started") {
+                currentTranscript = "";
+                setState((s) => ({ ...s, agentState: "listening" }));
+              } else if (msg.type === "conversation.item.input_audio_transcription.completed" && msg.transcript) {
+                const spoken = msg.transcript.trim();
+                setState((s) => ({ ...s, userLine: spoken, agentState: "thinking" }));
+                void apiFetch("/os1/actions", { method: "POST", body: JSON.stringify({ phrase: spoken, source: "voice" }) }).catch(() => undefined);
+              } else if (msg.type === "response.function_call_arguments.done" && msg.name && msg.call_id) {
+                // Execute Synthia's live 10x Systems Operator tool call mid-conversation!
+                const toolName = msg.name;
+                const callId = msg.call_id;
+                let parsedArgs: Record<string, unknown> = {};
+                try {
+                  parsedArgs = msg.arguments ? (JSON.parse(msg.arguments) as Record<string, unknown>) : {};
+                } catch {
+                  parsedArgs = {};
+                }
+                setState((s) => ({ ...s, agentState: "thinking" }));
+                void apiFetch("/os1/openai/tool-call", {
+                  method: "POST",
+                  body: JSON.stringify({ name: toolName, arguments: parsedArgs }),
+                })
+                  .then((r) => (r.ok ? r.json() : { ok: false, error: `HTTP ${r.status}` }))
+                  .then((output) => {
+                    if (output?.redirect_url && typeof output.redirect_url === "string" && output.redirect_url.startsWith("https://")) {
+                      window.open(output.redirect_url, "_blank", "noopener");
+                    }
+                    if (dc.readyState === "open") {
+                      dc.send(
+                        JSON.stringify({
+                          type: "conversation.item.create",
+                          item: {
+                            type: "function_call_output",
+                            call_id: callId,
+                            output: JSON.stringify(output).slice(0, 4000),
+                          },
+                        }),
+                      );
+                      dc.send(JSON.stringify({ type: "response.create" }));
+                    }
+                    // Refresh UI state snapshot so surfaces/cards appear immediately on serverless too
+                    void apiFetch("/os1/state")
+                      .then((r) => (r.ok ? r.json() : null))
+                      .then((snap) => {
+                        if (snap) setBus((prev) => ({ ...prev, ...(snap as Partial<Os1BusState>), connected: true }));
+                      })
+                      .catch(() => undefined);
+                  })
+                  .catch(() => undefined);
+              }
+            } catch {
+              /* ignore non-json frames */
+            }
+          };
+
+          dc.onopen = () => {
+            dc.send(JSON.stringify({ type: "response.create" }));
+          };
+
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          const sdpResp = await fetch(url, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${t.client_secret ?? token}`, "Content-Type": "application/sdp" },
+            body: offer.sdp,
+          });
+          if (!sdpResp.ok) throw new Error(`OpenAI Realtime handshake failed (${sdpResp.status})`);
+          await pc.setRemoteDescription({ type: "answer", sdp: await sdpResp.text() });
+
+          setState((s) => ({
+            ...s,
+            connection: "connected",
+            phase: "active",
+            agentState: "listening",
+            voice: t.voice ?? "coral",
+            chips: ["Show me my inbox", "Show swarm", "Show memories"],
+          }));
+          return;
+        }
 
         const r = new Room({ adaptiveStream: true, dynacast: true });
         room.current = r;
@@ -280,16 +435,44 @@ export function useOs1(config: Os1Config) {
   );
   connectRef.current = connect;
 
-  /** A tapped say-chip is sent as if spoken (and also checked by orchestrator pills). */
+  /** A tapped say-chip or typed line is sent as if spoken (and also checked by orchestrator pills). */
   const say = useCallback(
     async (phrase: string) => {
-      setState((s) => ({ ...s, userLine: phrase }));
+      const text = phrase.trim();
+      if (!text) return;
+      setState((s) => ({ ...s, userLine: text, agentState: "thinking" }));
+      if (engine.current === "openai_realtime" && oaiDc.current?.readyState === "open") {
+        oaiDc.current.send(
+          JSON.stringify({
+            type: "conversation.item.create",
+            item: { type: "message", role: "user", content: [{ type: "input_text", text }] },
+          }),
+        );
+        oaiDc.current.send(JSON.stringify({ type: "response.create" }));
+        void apiFetch("/os1/actions", { method: "POST", body: JSON.stringify({ phrase: text, source: "tap" }) }).catch(() => undefined);
+        return;
+      }
       if (room.current?.state === ConnectionState.Connected) {
-        if (engine.current === "live3") await sendFish(phrase);
-        else await room.current.localParticipant.sendText(phrase, { topic: "lk.chat" });
+        if (engine.current === "live3") await sendFish(text);
+        else await room.current.localParticipant.sendText(text, { topic: "lk.chat" });
       } else {
-        // Voice off: route straight through orchestrator pill matcher so buttons always work!
-        await apiFetch("/os1/actions", { method: "POST", body: JSON.stringify({ phrase, source: "tap" }) }).catch(() => undefined);
+        // Voice off: route straight through orchestrator pill matcher, then OpenAI chat fallback if unmatched!
+        const res = await apiFetch("/os1/actions", { method: "POST", body: JSON.stringify({ phrase: text, source: "tap" }) })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+        if (res?.matched && res.reply) {
+          setState((s) => ({ ...s, agentLine: String(res.reply), agentState: "listening" }));
+          return;
+        }
+        const chat = await apiFetch("/os1/openai/chat", {
+          method: "POST",
+          body: JSON.stringify({ messages: [{ role: "user", content: text }] }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+        if (chat?.reply) {
+          setState((s) => ({ ...s, agentLine: String(chat.reply), agentState: "listening" }));
+        }
       }
     },
     [apiFetch, sendFish],
@@ -404,8 +587,32 @@ export function useOs1(config: Os1Config) {
     return (await res.json()) as { wsPath: string; password: string; readOnlyDefault: boolean; resolution: string };
   }, [apiFetch]);
 
+  const enterWorkspace = useCallback(
+    (name?: string) => {
+      const who = (name || "Bambu").trim();
+      setState((s) => ({
+        ...s,
+        phase: "active",
+        agentState: "listening",
+        agentLine: `I’m right here, ${who}.`,
+        chips: ["Show me my inbox", "Show swarm", "Show memories", "Change your voice"],
+        error: undefined,
+      }));
+    },
+    [],
+  );
+
   const disconnect = useCallback(async () => {
     events.current?.close();
+    oaiDc.current?.close();
+    oaiPc.current?.close();
+    oaiMic.current?.getTracks().forEach((t) => t.stop());
+    oaiDc.current = null;
+    oaiPc.current = null;
+    oaiMic.current = null;
+    oaiAnalyser.current = null;
+    attachedAudio.current.forEach((el) => el.remove());
+    attachedAudio.current.clear();
     await room.current?.disconnect();
     room.current = null;
     setState(INITIAL);
@@ -419,12 +626,20 @@ export function useOs1(config: Os1Config) {
         let agent = 0;
         r.remoteParticipants.forEach((p) => (agent = Math.max(agent, p.audioLevel)));
         levels.current = { agent, user: r.localParticipant.audioLevel };
+      } else if (oaiAnalyser.current && oaiFreq.current) {
+        oaiAnalyser.current.getByteFrequencyData(oaiFreq.current);
+        let sum = 0;
+        for (let i = 0; i < oaiFreq.current.length; i++) sum += oaiFreq.current[i];
+        const norm = Math.min(1, sum / (oaiFreq.current.length * 140));
+        levels.current = { agent: norm, user: 0 };
       }
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(frame);
+      oaiPc.current?.close();
+      oaiMic.current?.getTracks().forEach((t) => t.stop());
       void room.current?.disconnect();
     };
   }, []);
@@ -434,8 +649,11 @@ export function useOs1(config: Os1Config) {
     bus,
     levels,
     connect,
+    enterWorkspace,
     say,
     disconnect,
+    saveClientToken,
+    hasToken: Boolean(effectiveToken),
     dispatchAction,
     setSurface,
     respondApproval,
