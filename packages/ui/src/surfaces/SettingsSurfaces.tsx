@@ -20,6 +20,8 @@ export function ConnectorsSurface({
   onBack: () => void;
 }) {
   const [notice, setNotice] = useState<string | null>(null);
+  const [customSlug, setCustomSlug] = useState("");
+  const quickApps = ["gmail", "googlecalendar", "googledrive", "slack", "github", "notion", "linear", "stripe", "hubspot", "discord", "shopify", "spotify"];
 
   const cyclePolicy = (c: ConnectorItem) => {
     const next = POLICY_CYCLE[(POLICY_CYCLE.indexOf(c.policy) + 1) % POLICY_CYCLE.length];
@@ -27,12 +29,14 @@ export function ConnectorsSurface({
   };
 
   const handleConnect = async (slug: string) => {
-    const res = await onConnect(slug);
+    const clean = slug.trim().toLowerCase();
+    if (!clean) return;
+    const res = await onConnect(clean);
     if (res.ok && res.redirect_url) {
       window.open(res.redirect_url, "_blank", "noopener");
-      setNotice(`Opened Connect Link for ${slug}.`);
+      setNotice(`Opened 1-click OAuth Connect Link for ${clean}.`);
     } else {
-      setNotice(res.message || `Composio not yet linked for ${slug}.`);
+      setNotice(res.message || `Composio not yet linked for ${clean}.`);
     }
     window.setTimeout(() => setNotice(null), 4000);
   };
@@ -44,8 +48,8 @@ export function ConnectorsSurface({
         inset: 0,
         padding: "52px 56px 96px",
         display: "grid",
-        gridTemplateRows: "auto 1fr auto",
-        gap: 24,
+        gridTemplateRows: "auto auto 1fr auto",
+        gap: 18,
         maxWidth: 1020,
         margin: "0 auto",
       }}
@@ -53,13 +57,60 @@ export function ConnectorsSurface({
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
         <div>
           <div className="os1-label" style={{ color: "var(--on-coral-dim)" }}>
-            13 · Connectors · Composio
+            13 · Universal OAuth · Composio + Server Fleet
           </div>
           <h2 style={{ margin: "6px 0 0", font: "300 44px/1.06 var(--font-serif)" }}>What Synthia can reach</h2>
         </div>
         <button type="button" className="os1-pill" onClick={onBack}>
           Back to talking
         </button>
+      </div>
+
+      {/* 1-Click Universal OAuth Launcher for ANY Composio app */}
+      <div className="os1-glass" style={{ padding: "14px 18px", display: "grid", gap: 10 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+          <span className="os1-mono" style={{ fontSize: 10, color: "var(--on-coral-dim)", marginRight: 4 }}>
+            1-CLICK OAUTH:
+          </span>
+          {quickApps.map((slug) => (
+            <button
+              key={slug}
+              type="button"
+              className="os1-pill"
+              style={{ padding: "5px 12px", fontSize: 12 }}
+              onClick={() => void handleConnect(slug)}
+            >
+              + {slug}
+            </button>
+          ))}
+        </div>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleConnect(customSlug);
+            setCustomSlug("");
+          }}
+          style={{ display: "flex", gap: 8 }}
+        >
+          <input
+            value={customSlug}
+            onChange={(e) => setCustomSlug(e.target.value)}
+            placeholder="Connect any other Composio app (e.g. airtable, figma, twitter, linkedin, twilio)…"
+            style={{
+              flex: 1,
+              background: "rgba(255, 253, 249, 0.10)",
+              border: "1px solid rgba(255, 253, 249, 0.24)",
+              borderRadius: 999,
+              padding: "7px 14px",
+              color: "var(--paper)",
+              font: "300 13px var(--font-sans)",
+              outline: "none",
+            }}
+          />
+          <button type="submit" className="os1-pill" style={{ padding: "7px 16px", fontSize: 12 }}>
+            Connect 1-Click
+          </button>
+        </form>
       </div>
 
       <div className="os1-paper-card os1-scroll" style={{ padding: "12px 26px", display: "grid", alignContent: "start" }}>

@@ -267,7 +267,14 @@ export function useOs1(config: Os1Config) {
           let currentTranscript = "";
           dc.onmessage = (ev) => {
             try {
-              const msg = JSON.parse(String(ev.data)) as { type?: string; delta?: string; transcript?: string };
+              const msg = JSON.parse(String(ev.data)) as {
+                type?: string;
+                delta?: string;
+                transcript?: string;
+                name?: string;
+                call_id?: string;
+                arguments?: string;
+              };
               if (msg.type === "response.audio_transcript.delta" && msg.delta) {
                 currentTranscript += msg.delta;
                 setState((s) => ({ ...s, agentState: "speaking", agentLine: currentTranscript }));
@@ -281,6 +288,48 @@ export function useOs1(config: Os1Config) {
                 const spoken = msg.transcript.trim();
                 setState((s) => ({ ...s, userLine: spoken, agentState: "thinking" }));
                 void apiFetch("/os1/actions", { method: "POST", body: JSON.stringify({ phrase: spoken, source: "voice" }) }).catch(() => undefined);
+              } else if (msg.type === "response.function_call_arguments.done" && msg.name && msg.call_id) {
+                // Execute Synthia's live 10x Systems Operator tool call mid-conversation!
+                const toolName = msg.name;
+                const callId = msg.call_id;
+                let parsedArgs: Record<string, unknown> = {};
+                try {
+                  parsedArgs = msg.arguments ? (JSON.parse(msg.arguments) as Record<string, unknown>) : {};
+                } catch {
+                  parsedArgs = {};
+                }
+                setState((s) => ({ ...s, agentState: "thinking" }));
+                void apiFetch("/os1/openai/tool-call", {
+                  method: "POST",
+                  body: JSON.stringify({ name: toolName, arguments: parsedArgs }),
+                })
+                  .then((r) => (r.ok ? r.json() : { ok: false, error: `HTTP ${r.status}` }))
+                  .then((output) => {
+                    if (output?.redirect_url && typeof output.redirect_url === "string" && output.redirect_url.startsWith("https://")) {
+                      window.open(output.redirect_url, "_blank", "noopener");
+                    }
+                    if (dc.readyState === "open") {
+                      dc.send(
+                        JSON.stringify({
+                          type: "conversation.item.create",
+                          item: {
+                            type: "function_call_output",
+                            call_id: callId,
+                            output: JSON.stringify(output).slice(0, 4000),
+                          },
+                        }),
+                      );
+                      dc.send(JSON.stringify({ type: "response.create" }));
+                    }
+                    // Refresh UI state snapshot so surfaces/cards appear immediately on serverless too
+                    void apiFetch("/os1/state")
+                      .then((r) => (r.ok ? r.json() : null))
+                      .then((snap) => {
+                        if (snap) setBus((prev) => ({ ...prev, ...(snap as Partial<Os1BusState>), connected: true }));
+                      })
+                      .catch(() => undefined);
+                  })
+                  .catch(() => undefined);
               }
             } catch {
               /* ignore non-json frames */

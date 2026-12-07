@@ -10,6 +10,7 @@ OpenAI SDK (`AsyncOpenAI`) + OpenAI Realtime WebRTC API:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from pathlib import Path
@@ -17,6 +18,8 @@ from typing import Any
 
 import httpx
 from openai import AsyncOpenAI
+
+from .tool_executor import SYNTHIA_CHAT_TOOLS, SYNTHIA_REALTIME_TOOLS, ToolHandler, parse_tool_args
 
 log = logging.getLogger("os1.openai_voice")
 
@@ -117,6 +120,8 @@ class OpenAIVoiceEngine:
             "voice": chosen_voice,
             "instructions": synthia_instructions(user_name),
             "modalities": ["audio", "text"],
+            "tools": SYNTHIA_REALTIME_TOOLS,
+            "tool_choice": "auto",
             "input_audio_transcription": {"model": "gpt-4o-mini-transcribe"},
             "turn_detection": {
                 "type": "semantic_vad",
@@ -157,8 +162,9 @@ class OpenAIVoiceEngine:
         *,
         messages: list[dict[str, str]],
         user_name: str = "Bambu",
+        tool_runner: ToolHandler | None = None,
     ) -> dict[str, Any]:
-        """Fast conversational turn via official OpenAI SDK."""
+        """Multi-step agentic conversational turn via official OpenAI SDK with live tool execution."""
         client = self._sdk()
         clean_msgs: list[dict[str, Any]] = [{"role": "system", "content": synthia_instructions(user_name)}]
         for m in messages[-20:]:
@@ -167,14 +173,56 @@ class OpenAIVoiceEngine:
             if role in ("user", "assistant") and content:
                 clean_msgs.append({"role": role, "content": content})
 
-        resp = await client.chat.completions.create(
-            model=self.chat_model,
-            messages=clean_msgs,  # type: ignore[arg-type]
-            max_tokens=450,
-            temperature=0.82,
-        )
-        reply = (resp.choices[0].message.content or "").strip() if resp.choices else ""
-        return {"ok": True, "reply": reply, "model": self.chat_model}
+        executed_tools: list[dict[str, Any]] = []
+        for _ in range(4):
+            kwargs: dict[str, Any] = {
+                "model": self.chat_model,
+                "messages": clean_msgs,
+                "max_tokens": 550,
+                "temperature": 0.82,
+            }
+            if tool_runner is not None:
+                kwargs["tools"] = SYNTHIA_CHAT_TOOLS
+                kwargs["tool_choice"] = "auto"
+
+            resp = await client.chat.completions.create(**kwargs)
+            choice = resp.choices[0] if resp.choices else None
+            if choice is None:
+                return {"ok": True, "reply": "", "model": self.chat_model, "tools": executed_tools}
+
+            msg = choice.message
+            tool_calls = getattr(msg, "tool_calls", None) or []
+            if not tool_calls or tool_runner is None:
+                reply = (msg.content or "").strip()
+                return {"ok": True, "reply": reply, "model": self.chat_model, "tools": executed_tools}
+
+            clean_msgs.append(
+                {
+                    "role": "assistant",
+                    "content": msg.content or "",
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+                        }
+                        for tc in tool_calls
+                    ],
+                }
+            )
+            for tc in tool_calls:
+                args = parse_tool_args(tc.function.arguments)
+                result = await tool_runner(tc.function.name, args)
+                executed_tools.append({"name": tc.function.name, "arguments": args, "result": result})
+                clean_msgs.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": json.dumps(result, default=str)[:3000],
+                    }
+                )
+
+        return {"ok": True, "reply": "Done — I updated everything for you.", "model": self.chat_model, "tools": executed_tools}
 
     async def synthesize_speech(
         self,
