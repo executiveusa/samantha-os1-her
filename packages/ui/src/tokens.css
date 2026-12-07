@@ -30,6 +30,7 @@
   --on-coral-faint: rgba(255, 253, 249, 0.30);
 
   --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-serif: "Cormorant Garamond", Georgia, "Times New Roman", serif;
   --font-mono: "DM Mono", ui-monospace, monospace;
   --font-sign: "Mrs Saint Delafield", cursive;
 
@@ -47,39 +48,69 @@ html, body, #root {
   color: var(--on-coral);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
-/* Coral surface: glowing center, deeper edges (Paper vignette). */
+/* Coral surface: sunlit warm center, velvet terracotta edges + subtle tactile grain. */
 .os1-coral {
   position: fixed;
   inset: 0;
   background:
-    radial-gradient(ellipse 60% 55% at 50% 42%, var(--coral-glow) 0%, transparent 70%),
-    radial-gradient(ellipse 120% 100% at 50% 50%, var(--coral) 45%, var(--coral-deep) 100%);
+    radial-gradient(ellipse 58% 52% at 50% 38%, rgba(244, 134, 96, 0.42) 0%, transparent 72%),
+    radial-gradient(ellipse 118% 102% at 50% 50%, var(--coral) 42%, #8e3623 100%);
   display: grid;
   place-items: center;
   user-select: none;
+}
+.os1-coral::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.045;
+  background-image: radial-gradient(rgba(255, 253, 249, 0.9) 0.5px, transparent 0.5px);
+  background-size: 3px 3px;
 }
 
 .os1-label {
   font-family: var(--font-sans);
   font-weight: 500;
-  font-size: 12px;
-  letter-spacing: 0.18em;
+  font-size: 11px;
+  letter-spacing: 0.22em;
   text-transform: uppercase;
 }
 
 .os1-mono {
   font-family: var(--font-mono);
-  font-size: 12px;
-  letter-spacing: 0.14em;
+  font-size: 11px;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
 }
 
-.os1-display { font-weight: 200; font-size: 72px; line-height: 72px; letter-spacing: -0.02em; }
-.os1-spoken { font-weight: 200; font-size: 44px; line-height: 58px; letter-spacing: -0.01em; }
-.os1-lead { font-weight: 300; font-size: 22px; line-height: 32px; }
-.os1-heard { font-weight: 300; font-style: italic; font-size: 18px; color: var(--on-coral-dim); }
+.os1-display {
+  font-family: var(--font-serif);
+  font-weight: 300;
+  font-size: clamp(56px, 8vw, 96px);
+  line-height: 0.96;
+  letter-spacing: -0.025em;
+}
+.os1-spoken {
+  font-family: var(--font-serif);
+  font-weight: 300;
+  font-size: clamp(30px, 4vw, 48px);
+  line-height: 1.24;
+  letter-spacing: -0.012em;
+  text-wrap: balance;
+}
+.os1-lead { font-weight: 300; font-size: clamp(18px, 2vw, 22px); line-height: 1.48; }
+.os1-heard {
+  font-family: var(--font-serif);
+  font-weight: 300;
+  font-style: italic;
+  font-size: clamp(18px, 2vw, 23px);
+  letter-spacing: 0.01em;
+  color: var(--on-coral-dim);
+}
 
 .os1-fade { animation: os1-fade 600ms var(--ease-soft) both; }
 @keyframes os1-fade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }

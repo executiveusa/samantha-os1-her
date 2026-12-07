@@ -24,6 +24,7 @@ import websockets
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from livekit import api
 from pydantic import BaseModel, Field
@@ -33,6 +34,7 @@ from .cards import CanvasPayload, validate_cards
 from .composio_client import ComposioClient
 from .director import MEMORY_THRESHOLD, JevDirector
 from .github_graph import GitHubGraphEngine
+from .openai_voice import OpenAIVoiceEngine
 from .ops_bridge import OpsBridge
 from .pills import match_pill
 from .pstack_engine import PstackSelfUpdater, route_poteto_mode
@@ -60,6 +62,7 @@ store = Os1Store(STATE_DIR)
 wiki = WikiStore(STATE_DIR)
 github_graph = GitHubGraphEngine()
 vision_bridge = VisionClawBridge()
+openai_voice = OpenAIVoiceEngine()
 hub = StateHub(store)
 director = JevDirector()
 composio = ComposioClient()
@@ -177,6 +180,8 @@ def health() -> dict[str, Any]:
         "wiki_db": str(wiki.db_path),
         "github": github_graph.configured,
         "visionclaw": True,
+        "openai": openai_voice.configured,
+        "openai_voice": openai_voice.default_voice,
     }
 
 
@@ -247,20 +252,31 @@ def _fish_session(profile: dict[str, Any]) -> dict[str, Any]:
 
 
 @app.post("/os1/token", dependencies=authed)
-def token(req: TokenRequest) -> dict[str, Any]:
-    url, key, secret = (os.environ.get(k, "") for k in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"))
-    if not (url and key and secret):
-        raise HTTPException(503, "LiveKit is not configured (LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET)")
+async def token(req: TokenRequest) -> dict[str, Any]:
     if req.name and req.name.strip():
         store.patch_profile({"name": req.name.strip()})
     profile = read_profile()
-    if os.environ.get("OS1_VOICE_ENGINE", "drama3") == "live3" and profile.get("onboarded"):
+    engine_pref = os.environ.get("OS1_VOICE_ENGINE", "openai" if openai_voice.configured else "drama3").lower()
+    url, key, secret = (os.environ.get(k, "") for k in ("LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"))
+
+    if engine_pref == "openai" or (openai_voice.configured and not (url and key and secret)):
+        try:
+            return await openai_voice.create_realtime_session(user_name=profile.get("name") or "Bambu")
+        except Exception as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    if not (url and key and secret):
+        raise HTTPException(
+            503,
+            "Voice backend not configured: set OPENAI_API_KEY (recommended for OpenAI Realtime WebRTC) or LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET",
+        )
+    if engine_pref == "live3" and profile.get("onboarded"):
         return _fish_session(profile)
     room = f"os1-{uuid.uuid4().hex[:8]}"
     jwt = (
         api.AccessToken(key, secret)
         .with_identity("user")
-        .with_name(read_profile()["name"] or "user")
+        .with_name(read_profile()["name"] or "Bambu")
         .with_grants(api.VideoGrants(room_join=True, room=room))
         .with_room_config(api.RoomConfiguration(agents=[api.RoomAgentDispatch(agent_name=AGENT_NAME)]))
         .to_jwt()
@@ -1423,6 +1439,67 @@ async def vision_gesture(req: VisionGestureRequest) -> dict[str, Any]:
     )
     await hub.broadcast()
     return ev
+
+
+# ------------------------------------------------------------------ OpenAI SDK Realtime Voice, Chat & TTS
+
+
+class OpenAIRealtimeRequest(BaseModel):
+    name: str | None = None
+    voice: str | None = None
+    model: str | None = None
+
+
+class OpenAIChatRequest(BaseModel):
+    messages: list[dict[str, str]]
+    name: str | None = None
+
+
+class OpenAISpeakRequest(BaseModel):
+    text: str
+    voice: str | None = None
+    instructions: str | None = None
+
+
+@app.get("/os1/openai/status", dependencies=authed)
+def openai_status() -> dict[str, Any]:
+    return openai_voice.status()
+
+
+@app.post("/os1/openai/realtime-session", dependencies=authed)
+async def openai_realtime_session(req: OpenAIRealtimeRequest) -> dict[str, Any]:
+    try:
+        return await openai_voice.create_realtime_session(
+            user_name=req.name or read_profile().get("name") or "Bambu",
+            voice=req.voice,
+            model=req.model,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(503 if "not configured" in str(exc) else 502, str(exc)) from exc
+
+
+@app.post("/os1/openai/chat", dependencies=authed)
+async def openai_chat(req: OpenAIChatRequest) -> dict[str, Any]:
+    try:
+        return await openai_voice.chat_reply(
+            messages=req.messages,
+            user_name=req.name or read_profile().get("name") or "Bambu",
+        )
+    except RuntimeError as exc:
+        raise HTTPException(503 if "not configured" in str(exc) else 502, str(exc)) from exc
+
+
+@app.post("/os1/openai/speak", dependencies=authed)
+async def openai_speak(req: OpenAISpeakRequest) -> Response:
+    try:
+        audio = await openai_voice.synthesize_speech(
+            text=req.text,
+            voice=req.voice,
+            instructions=req.instructions,
+        )
+        return Response(content=audio, media_type="audio/mpeg")
+    except RuntimeError as exc:
+        raise HTTPException(503 if "not configured" in str(exc) else 502, str(exc)) from exc
 
 
 # ------------------------------------------------------------------ 24/7 Web / PWA Static Mount (optional)

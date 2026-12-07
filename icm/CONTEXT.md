@@ -11,6 +11,7 @@ Small, stable routing index for the Interpretable Context Methodology (ICM) work
 ## Shelves
 - **Rules & Invariants:** [[icm/_shared/ICM_RULES.md]]
 - **ICM Architect Skill:** [[icm/skills/icm-architect/SKILL.md]]
+- **Cook Visual Craft Skill (`Leonxlnx/cook`):** [[icm/skills/cook/SKILL.md]]
 - **Context & Architecture:** [[icm/context/PRODUCT.md]], [[icm/context/ARCHITECTURE.md]], [[icm/context/CURRENT_STATE.md]]
 - **Second Brain & GitHub Knowledge Map:** [[icm/map/CONTEXT.md]]
 - **Engineering Pipeline Stages:**

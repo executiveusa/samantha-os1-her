@@ -301,7 +301,13 @@ export function App({ config }: { config: Os1Config }) {
       {surface !== "startup" && (
         <div key={surface} className="os1-surface">
           {surface === "preflight" && (
-            <Preflight onBegin={(name) => void connect(name)} busy={state.connection === "connecting"} error={state.error} />
+            <Preflight
+              onBegin={(name) => void connect(name)}
+              busy={state.connection === "connecting"}
+              error={state.error}
+              hasToken={live.hasToken}
+              onSaveToken={live.saveClientToken}
+            />
           )}
           {surface === "boot" && <Boot levels={levels} />}
           {surface === "setup" && <Setup state={state} levels={levels} onSay={onSay} />}

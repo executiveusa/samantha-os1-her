@@ -77,3 +77,17 @@ def test_visionclaw_holo_gestures_and_landmark_classifier():
     lm[4] = {"x": 0.52, "y": 0.30}
     lm[8] = {"x": 0.53, "y": 0.31}
     assert classify_landmarks(lm) == "pinch"
+
+
+def test_openai_voice_engine_status_and_unconfigured_guard(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    client = TestClient(mod.app)
+    st = client.get("/os1/openai/status", headers=_headers())
+    assert st.status_code == 200
+    body = st.json()
+    assert body["configured"] is False
+    assert body["default_voice"] == "coral"
+    assert "coral" in body["available_voices"]
+
+    sess = client.post("/os1/openai/realtime-session", headers=_headers(), json={"name": "Bambu"})
+    assert sess.status_code == 503

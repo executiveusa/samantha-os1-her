@@ -33,63 +33,124 @@ export function Preflight({
   onBegin,
   busy,
   error,
+  hasToken = true,
+  onSaveToken,
 }: {
   onBegin: (name: string) => void;
   busy: boolean;
   error?: string;
+  hasToken?: boolean;
+  onSaveToken?: (token: string) => void;
 }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState("Bambu");
+  const [tokenInput, setTokenInput] = useState("");
+  const needsToken = !hasToken || Boolean(error && /401|unauthorized|token/i.test(error));
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    onBegin(name.trim());
+    if (tokenInput.trim() && onSaveToken) onSaveToken(tokenInput.trim());
+    onBegin(name.trim() || "Bambu");
   };
   return (
-    <form onSubmit={submit} style={{ display: "grid", justifyItems: "center", gap: 36 }} className="os1-fade">
-      <div className="os1-display" style={{ fontSize: 64 }}>
-        Synthia
+    <form
+      onSubmit={submit}
+      style={{ display: "grid", justifyItems: "center", gap: 30, maxWidth: 520, padding: "0 24px" }}
+      className="os1-fade"
+    >
+      <div style={{ display: "grid", justifyItems: "center", gap: 10 }}>
+        <div className="os1-display">Synthia</div>
+        <span className="os1-mono" style={{ color: "var(--on-coral-dim)" }}>
+          Voice-First Intelligence · OpenAI Realtime
+        </span>
       </div>
-      <label style={{ display: "grid", justifyItems: "center", gap: 14 }}>
+      <label style={{ display: "grid", justifyItems: "center", gap: 12, width: "100%" }}>
         <span className="os1-label" style={{ color: "var(--on-coral-dim)" }}>
-          What should it call you?
+          Who is speaking?
         </span>
         <input
           autoFocus
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="Your first name"
+          placeholder="Bambu"
           style={{
-            width: 360,
+            width: "min(360px, 82vw)",
             background: "transparent",
             border: "none",
             borderBottom: "1px solid var(--on-coral-faint)",
             color: "var(--on-coral)",
-            font: "200 34px var(--font-sans)",
+            font: "300 clamp(28px, 4vw, 38px) var(--font-serif)",
             textAlign: "center",
             padding: "6px 0",
             outline: "none",
+            letterSpacing: "0.01em",
           }}
         />
       </label>
+      {needsToken && onSaveToken && (
+        <label style={{ display: "grid", justifyItems: "center", gap: 8, width: "100%" }}>
+          <span className="os1-label" style={{ color: "var(--on-coral-dim)", fontSize: 10 }}>
+            Access Token (saved once in this browser)
+          </span>
+          <input
+            type="password"
+            value={tokenInput}
+            onChange={(e) => {
+              setTokenInput(e.target.value);
+              onSaveToken(e.target.value);
+            }}
+            placeholder="Paste OS1_CLIENT_TOKEN"
+            style={{
+              width: "min(360px, 82vw)",
+              background: "rgba(255, 253, 249, 0.08)",
+              border: "1px solid var(--on-coral-faint)",
+              borderRadius: 999,
+              color: "var(--on-coral)",
+              font: "400 13px var(--font-mono)",
+              textAlign: "center",
+              padding: "9px 16px",
+              outline: "none",
+            }}
+          />
+        </label>
+      )}
       <button
         type="submit"
         disabled={busy}
         style={{
-          padding: "11px 26px",
+          padding: "12px 34px",
           borderRadius: 999,
           border: "none",
           background: "var(--paper)",
           color: "var(--coral-deep)",
-          font: "400 16px var(--font-sans)",
+          font: "500 14px var(--font-sans)",
+          letterSpacing: "0.08em",
+          textTransform: "uppercase",
           cursor: "pointer",
+          boxShadow: "0 12px 32px rgba(56, 20, 10, 0.24)",
           opacity: busy ? 0.6 : 1,
         }}
       >
-        {busy ? "Starting…" : "Begin"}
+        {busy ? "Waking Synthia…" : "Begin"}
       </button>
-      <p className="os1-label" style={{ fontSize: 11, color: "var(--on-coral-dim)", maxWidth: 420, textAlign: "center" }}>
+      <p className="os1-label" style={{ fontSize: 10, color: "var(--on-coral-dim)", maxWidth: 420, textAlign: "center", lineHeight: 1.7 }}>
         Synthia listens through your microphone. You'll be asked to allow it.
       </p>
-      {error && <p style={{ color: "var(--paper)", font: "300 15px var(--font-sans)" }}>{error}</p>}
+      {error && (
+        <p
+          style={{
+            color: "var(--paper)",
+            background: "rgba(56, 20, 10, 0.28)",
+            border: "1px solid rgba(255, 253, 249, 0.22)",
+            borderRadius: 14,
+            padding: "10px 16px",
+            margin: 0,
+            font: "300 14px/1.5 var(--font-sans)",
+            textAlign: "center",
+          }}
+        >
+          {error}
+        </p>
+      )}
     </form>
   );
 }
@@ -269,25 +330,53 @@ export function Conversation({
   const statusWord = { asleep: "Asleep", listening: "Listening", thinking: "Thinking", speaking: "Speaking", working: "Working" }[
     presence
   ];
+  const [draft, setDraft] = useState("");
+  const submitDraft = (e: FormEvent) => {
+    e.preventDefault();
+    if (!draft.trim()) return;
+    onSay(draft.trim());
+    setDraft("");
+  };
   return (
     <>
       <div className="os1-label" style={{ ...corner("tl"), display: "flex", gap: 14, alignItems: "center" }}>
         <span style={{ width: 7, height: 7, borderRadius: "50%", background: "var(--paper)" }} />
         <span style={{ color: "var(--on-coral)" }}>Synthia</span>
         <span>{statusWord}</span>
+        {state.voice && <span style={{ color: "var(--on-coral-dim)" }}>· {state.voice}</span>}
       </div>
       <div className="os1-label" style={corner("tr")}>
         {clock.toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}
       </div>
-      <div style={{ display: "grid", justifyItems: "center", gap: 30, maxWidth: 1000, textAlign: "center" }}>
-        <Presence state={presence} getLevel={levelGetter(levels, presence)} size={460} />
+      <div style={{ display: "grid", justifyItems: "center", gap: 26, maxWidth: 960, padding: "0 24px", textAlign: "center" }}>
+        <Presence state={presence} getLevel={levelGetter(levels, presence)} size={420} />
         <div className="os1-heard" style={{ minHeight: 26 }}>
-          {state.userLine && `You — “${state.userLine}”`}
+          {state.userLine && `“${state.userLine}”`}
         </div>
-        <div key={state.agentLine.slice(0, 24)} className="os1-spoken os1-fade" style={{ minHeight: 120 }}>
-          {state.agentLine}
+        <div key={state.agentLine.slice(0, 24)} className="os1-spoken os1-fade" style={{ minHeight: 112 }}>
+          {state.agentLine || "I’m right here, Bambu."}
         </div>
         <SayChips chips={state.chips} onSay={onSay} />
+        <form onSubmit={submitDraft} style={{ display: "flex", gap: 8, width: "min(440px, 86vw)", marginTop: 6 }}>
+          <input
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="Speak aloud or type to Synthia…"
+            style={{
+              flex: 1,
+              background: "rgba(255, 253, 249, 0.10)",
+              border: "1px solid rgba(255, 253, 249, 0.24)",
+              borderRadius: 999,
+              padding: "10px 18px",
+              color: "var(--paper)",
+              font: "300 14px var(--font-sans)",
+              outline: "none",
+            }}
+          />
+          <button type="submit" className="os1-pill">
+            Send
+          </button>
+        </form>
       </div>
       {running > 0 && (
         <div className="os1-label" style={{ ...corner("bl"), display: "flex", gap: 12, alignItems: "center" }}>
