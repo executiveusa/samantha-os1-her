@@ -538,6 +538,21 @@ export function useOs1(config: Os1Config) {
     return (await res.json()) as { wsPath: string; password: string; readOnlyDefault: boolean; resolution: string };
   }, [apiFetch]);
 
+  const enterWorkspace = useCallback(
+    (name?: string) => {
+      const who = (name || "Bambu").trim();
+      setState((s) => ({
+        ...s,
+        phase: "active",
+        agentState: "listening",
+        agentLine: `I’m right here, ${who}.`,
+        chips: ["Show me my inbox", "Show swarm", "Show memories", "Change your voice"],
+        error: undefined,
+      }));
+    },
+    [],
+  );
+
   const disconnect = useCallback(async () => {
     events.current?.close();
     oaiDc.current?.close();
@@ -585,6 +600,7 @@ export function useOs1(config: Os1Config) {
     bus,
     levels,
     connect,
+    enterWorkspace,
     say,
     disconnect,
     saveClientToken,

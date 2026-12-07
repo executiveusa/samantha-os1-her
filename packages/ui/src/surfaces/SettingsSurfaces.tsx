@@ -55,7 +55,7 @@ export function ConnectorsSurface({
           <div className="os1-label" style={{ color: "var(--on-coral-dim)" }}>
             13 · Connectors · Composio
           </div>
-          <h2 style={{ margin: "6px 0 0", font: "200 40px/1.1 var(--font-sans)" }}>What she can reach</h2>
+          <h2 style={{ margin: "6px 0 0", font: "300 44px/1.06 var(--font-serif)" }}>What Synthia can reach</h2>
         </div>
         <button type="button" className="os1-pill" onClick={onBack}>
           Back to talking
@@ -121,9 +121,12 @@ export function VoiceSurface({
   onBack: () => void;
 }) {
   const presets = [
-    { key: "voice_1_warm", name: "Voice I", desc: "Warm · unhurried · Fish Drama 3", speed: 0.96, temperature: 0.72 },
-    { key: "voice_2_bright", name: "Voice II", desc: "Bright · lively · Fish Drama 3", speed: 1.05, temperature: 0.65 },
-    { key: "voice_male", name: "Voice III", desc: "Grounded · calm · Fish Drama 3", speed: 0.97, temperature: 0.68 },
+    { key: "coral", name: "Coral", desc: "Warm · magnetic · OpenAI Realtime", speed: 0.96, temperature: 0.74 },
+    { key: "shimmer", name: "Shimmer", desc: "Velvet · smooth · OpenAI Realtime", speed: 0.95, temperature: 0.72 },
+    { key: "sage", name: "Sage", desc: "Calm · razor-sharp · OpenAI Realtime", speed: 1.0, temperature: 0.68 },
+    { key: "ballad", name: "Ballad", desc: "Expressive · poetic · OpenAI Realtime", speed: 0.97, temperature: 0.78 },
+    { key: "voice_1_warm", name: "Fish Warm", desc: "Custom library voice · Fish s2.1-pro-free", speed: 0.96, temperature: 0.72 },
+    { key: "cedar", name: "Cedar", desc: "Grounded · steady · OpenAI Realtime", speed: 0.98, temperature: 0.66 },
   ];
 
   return (
@@ -142,9 +145,9 @@ export function VoiceSurface({
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end" }}>
         <div>
           <div className="os1-label" style={{ color: "var(--on-coral-dim)" }}>
-            14 · Voice
+            14 · Voice · OpenAI Realtime & Fish
           </div>
-          <h2 style={{ margin: "6px 0 0", font: "200 40px/1.1 var(--font-sans)" }}>How she sounds</h2>
+          <h2 style={{ margin: "6px 0 0", font: "300 44px/1.06 var(--font-serif)" }}>How Synthia sounds</h2>
         </div>
         <button type="button" className="os1-pill" onClick={onBack}>
           Back to talking

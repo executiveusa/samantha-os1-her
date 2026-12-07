@@ -31,12 +31,14 @@ const corner = (pos: "tl" | "tr" | "bl" | "br" | "bc"): React.CSSProperties => (
 /** Before the scene starts: the name to greet, then the mic permission prompt. */
 export function Preflight({
   onBegin,
+  onEnterWorkspace,
   busy,
   error,
   hasToken = true,
   onSaveToken,
 }: {
   onBegin: (name: string) => void;
+  onEnterWorkspace?: (name: string) => void;
   busy: boolean;
   error?: string;
   hasToken?: boolean;
@@ -54,16 +56,26 @@ export function Preflight({
   return (
     <form
       onSubmit={submit}
-      style={{ display: "grid", justifyItems: "center", gap: 30, maxWidth: 520, padding: "0 24px" }}
+      style={{ display: "grid", justifyItems: "center", gap: 24, maxWidth: 540, padding: "0 24px" }}
       className="os1-fade"
     >
+      <div style={{ marginBottom: -14 }}>
+        <Presence state={busy ? "thinking" : "asleep"} getLevel={() => (busy ? 0.35 : 0.08)} size={168} />
+      </div>
       <div style={{ display: "grid", justifyItems: "center", gap: 10 }}>
         <div className="os1-display">Synthia</div>
+        <div
+          style={{
+            width: 56,
+            height: 1,
+            background: "linear-gradient(90deg, transparent, rgba(255,253,249,0.55), transparent)",
+          }}
+        />
         <span className="os1-mono" style={{ color: "var(--on-coral-dim)" }}>
-          Voice-First Intelligence · OpenAI Realtime
+          Voice-First Intelligence · OpenAI Realtime · VisionClaw
         </span>
       </div>
-      <label style={{ display: "grid", justifyItems: "center", gap: 12, width: "100%" }}>
+      <label style={{ display: "grid", justifyItems: "center", gap: 10, width: "100%" }}>
         <span className="os1-label" style={{ color: "var(--on-coral-dim)" }}>
           Who is speaking?
         </span>
@@ -113,27 +125,42 @@ export function Preflight({
           />
         </label>
       )}
-      <button
-        type="submit"
-        disabled={busy}
-        style={{
-          padding: "12px 34px",
-          borderRadius: 999,
-          border: "none",
-          background: "var(--paper)",
-          color: "var(--coral-deep)",
-          font: "500 14px var(--font-sans)",
-          letterSpacing: "0.08em",
-          textTransform: "uppercase",
-          cursor: "pointer",
-          boxShadow: "0 12px 32px rgba(56, 20, 10, 0.24)",
-          opacity: busy ? 0.6 : 1,
-        }}
-      >
-        {busy ? "Waking Synthia…" : "Begin"}
-      </button>
+      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 12 }}>
+        <button
+          type="submit"
+          disabled={busy}
+          style={{
+            padding: "12px 34px",
+            borderRadius: 999,
+            border: "none",
+            background: "var(--paper)",
+            color: "var(--coral-deep)",
+            font: "500 13px var(--font-sans)",
+            letterSpacing: "0.1em",
+            textTransform: "uppercase",
+            cursor: "pointer",
+            boxShadow: "0 12px 32px rgba(56, 20, 10, 0.24)",
+            opacity: busy ? 0.6 : 1,
+          }}
+        >
+          {busy ? "Waking Synthia…" : "Begin Voice"}
+        </button>
+        {onEnterWorkspace && (
+          <button
+            type="button"
+            className="os1-pill"
+            onClick={() => {
+              if (tokenInput.trim() && onSaveToken) onSaveToken(tokenInput.trim());
+              onEnterWorkspace(name.trim() || "Bambu");
+            }}
+            style={{ padding: "12px 24px", letterSpacing: "0.06em", textTransform: "uppercase", fontSize: 12 }}
+          >
+            Open Workspace
+          </button>
+        )}
+      </div>
       <p className="os1-label" style={{ fontSize: 10, color: "var(--on-coral-dim)", maxWidth: 420, textAlign: "center", lineHeight: 1.7 }}>
-        Synthia listens through your microphone. You'll be asked to allow it.
+        Synthia listens through your microphone and sees through VisionClaw when enabled.
       </p>
       {error && (
         <p

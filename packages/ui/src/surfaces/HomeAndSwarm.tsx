@@ -44,7 +44,7 @@ export function HomeSurface({
       {/* Top corners */}
       <div className="os1-label" style={{ position: "fixed", top: 44, left: 52, display: "flex", gap: 12, alignItems: "center" }}>
         <span style={{ width: 7, height: 7, borderRadius: "50%", background: "var(--paper)" }} />
-        <span>Samantha</span>
+        <span>Synthia</span>
         <span style={{ color: "var(--on-coral-dim)" }}>
           {activeRuns.length > 0 ? `${activeRuns.length} running` : "Calm horizon"}
         </span>

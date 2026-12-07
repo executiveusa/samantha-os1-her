@@ -10,6 +10,7 @@ import { InboxSurface } from "./surfaces/InboxSurface";
 import { ConnectorsSurface, MemorySurface, VoiceSurface } from "./surfaces/SettingsSurfaces";
 import type { ActiveSurface, Os1BusState, Os1Config, Os1State, Surface } from "./types";
 import { INITIAL_BUS, useOs1 } from "./useOs1";
+import { useVisionClaw } from "./useVisionClaw";
 
 export type { Surface };
 
@@ -247,6 +248,7 @@ function useSoundCues(state: Os1State) {
 
 export function App({ config }: { config: Os1Config }) {
   const live = useOs1(config);
+  const { vision, startLaptopCamera, stopCamera } = useVisionClaw(config);
   const preview = previewFixtures();
   const { levels, connect, say } = live;
   const state = preview?.state ?? live.state;
@@ -303,6 +305,7 @@ export function App({ config }: { config: Os1Config }) {
           {surface === "preflight" && (
             <Preflight
               onBegin={(name) => void connect(name)}
+              onEnterWorkspace={(name) => live.enterWorkspace(name)}
               busy={state.connection === "connecting"}
               error={state.error}
               hasToken={live.hasToken}
@@ -394,6 +397,35 @@ export function App({ config }: { config: Os1Config }) {
       )}
 
       {isPostOnboarding && <AmbientDock active={surface as ActiveSurface} onSelect={onSelectSurface} />}
+
+      {isPostOnboarding && (
+        <button
+          type="button"
+          className="os1-pill"
+          onClick={() => {
+            if (vision.cameraActive) {
+              stopCamera();
+              showToast("VisionClaw eyes off");
+            } else {
+              void startLaptopCamera();
+              showToast("VisionClaw eyes on · wave or flick hands");
+            }
+          }}
+          style={{
+            position: "fixed",
+            bottom: 24,
+            right: 28,
+            zIndex: 25,
+            fontSize: 11,
+            letterSpacing: "0.14em",
+            textTransform: "uppercase",
+            background: vision.cameraActive ? "var(--paper)" : "rgba(255, 253, 249, 0.10)",
+            color: vision.cameraActive ? "var(--coral-deep)" : "var(--paper)",
+          }}
+        >
+          {vision.cameraActive ? "● Eyes On" : "○ VisionClaw"}
+        </button>
+      )}
 
       {bus.pendingAction && (
         <PendingActionModal
